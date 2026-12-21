@@ -1,7 +1,10 @@
-﻿using GBX.NET;
+using GBX.NET;
 using GBX.NET.Engines.Game;
+using GBX.NET.Exceptions;
+using GBX.NET.Serialization;
 using GbxToolAPI;
 using TmEssentials;
+using GameVersion = GbxToolAPI.GameVersion;
 
 namespace ClipToReplay;
 
@@ -13,25 +16,19 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
     private readonly CGameCtnChallenge? map;
     private readonly byte[]? mapData;
     private readonly CGameCtnMediaClip clip;
-    
+
     private static readonly byte[] headerPart1 = [71, 66, 88, 6, 0, 66, 85];
     private static readonly byte[] headerPart2 = [82, 0, 48, 9, 3];
     private static readonly byte[] headerPart3 = [69, 0, 0, 0, 0, 0, 0, 0];
 
     public ClipToReplayConfig Config { get; set; } = new();
 
-    private static readonly byte[] ghostPlug = [
-        20, 48, 9, 3, 9, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 32, 9, 3, 24, 32, 9, 3, 3, 0, 0, 0, 0, 0, 0, 64, 10, 0, 0, 0, 83, 116,
-        97, 100, 105, 117, 109, 67, 97, 114, 0, 0, 0, 64, 8, 0, 0, 0, 86, 101, 104, 105, 99, 108, 101, 115, 255, 255, 255, 255, 1, 222,
-        202, 250, 2, 0, 0, 0, 0, 32, 9, 3, 24, 32, 9, 3, 1, 0, 0, 64, 2, 0, 0, 64, 255, 255, 255, 255, 1, 222, 202, 250, 0, 0, 0, 0, 0, 0, 0, 0
-    ];
-    
     public ClipToReplayTool(CGameCtnChallenge map, CGameCtnMediaClip clip)
     {
         this.map = map ?? throw new ArgumentNullException(nameof(map));
         this.clip = clip ?? throw new ArgumentNullException(nameof(clip));
     }
-    
+
     public ClipToReplayTool(byte[] mapData, CGameCtnMediaClip clip)
     {
         this.mapData = mapData ?? throw new ArgumentNullException(nameof(mapData));
@@ -40,34 +37,35 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
 
     public BinFile Produce()
     {
+        var (md, fileName, writeSettings) = PrepareMapData();
+
         using var ms = new MemoryStream();
-        using var w = new GameBoxWriter(ms);
+        using var w = new GbxWriter(ms, writeSettings);
 
         w.Write(headerPart1);
         w.Write(Config.Uncompressed ? (byte)85 : (byte)67);
         w.Write(headerPart2);
-        w.Write(0);        
+        w.Write(0);
         w.Write(headerPart3);
-
-        string fileName;
 
         if (Config.Uncompressed)
         {
-            fileName = WriteMapAndClip(w);
+            WriteMapAndClip(w, md);
         }
         else
         {
-            fileName = WriteCompressedMapAndClip(w);
+            WriteCompressedMapAndClip(w, md, writeSettings);
         }
 
         return new BinFile(ms.ToArray(), fileName + ".Replay.Gbx");
     }
 
-    private string WriteMapAndClip(GameBoxWriter w)
+    private (byte[] MapData, string FileName, GbxWriteSettings WriteSettings) PrepareMapData()
     {
         var md = mapData;
         var m = map;
-        
+        Gbx<CGameCtnChallenge>? mapGbx = null;
+
         if (m is null)
         {
             if (md is null)
@@ -78,64 +76,86 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
             if (Config.OptimizeMap)
             {
                 using var ms = new MemoryStream(md);
-                m = GameBox.ParseNode<CGameCtnChallenge>(ms);
+                mapGbx = Gbx.Parse<CGameCtnChallenge>(ms);
+                m = mapGbx.Node;
             }
         }
 
         var fileName = Guid.NewGuid().ToString();
+        var isTMUF = Config.IsTMUF;
 
         if (m is not null)
         {
             fileName = TextFormatter.Deformat(m.MapName) + "+Clip";
+            var isManiaPlanet = GameVersion.IsManiaPlanet(m);
+            isTMUF = isTMUF || !isManiaPlanet;
 
             if (Config.OptimizeMap)
             {
-                m.HeaderChunks.Remove<CGameCtnChallenge.Chunk03043007>();
+                m.RemoveChunk<CGameCtnChallenge.HeaderChunk03043007>();
             }
 
             using var ms = new MemoryStream();
-            m.Save(ms);
+
+            if (mapGbx is not null)
+            {
+                mapGbx.Save(ms);
+            }
+            else
+            {
+                m.Save(ms, new GbxWriteSettings { PackDescVersion = isManiaPlanet ? (byte)3 : (byte)2 });
+            }
+
             md = ms.ToArray();
         }
 
+        var writeSettings = new GbxWriteSettings
+        {
+            PackDescVersion = isTMUF ? (byte)2 : (byte)3
+        };
+
+        return (md!, fileName, writeSettings);
+    }
+
+    private void WriteMapAndClip(GbxWriter w, byte[] md)
+    {
         w.Write(0x03093002);
-        w.WriteByteArray(md);
+        w.WriteData(md);
 
         if (Config.IsTMUF)
         {
+            w.Write(0x03093014);
+            w.Write(9);
+            w.Write(2);
+
             for (var i = 0; i < 2; i++)
             {
-                w.State.AuxNodes.Add(i, null);
+                var ghost = new CGameCtnGhost { PlayerModel = new Ident("StadiumCar", "Vehicles", "") };
+                ghost.CreateChunk<CGameCtnGhost.Chunk03092018>();
+                w.WriteNodeRef(ghost);
             }
 
-            (typeof(GbxState).GetProperty(nameof(GbxState.IdVersion)) ?? throw new Exception("Cannot set IdVersion")).SetValue(w.State, 3);
-
-            w.State.IdStrings.Add("StadiumCar");
-            w.State.IdStrings.Add("Vehicles");
-
-            w.Write(ghostPlug);
+            w.Write(0L);
         }
 
         w.Write(0x03093015);
-        w.Write(clip);
+        w.WriteNodeRef(clip);
         w.Write(0xFACADE01);
-
-        return fileName;
     }
 
-    private string WriteCompressedMapAndClip(GameBoxWriter w)
+    private void WriteCompressedMapAndClip(GbxWriter w, byte[] md, GbxWriteSettings writeSettings)
     {
+        var lzo = Gbx.LZO ?? throw new LzoNotDefinedException();
+
         using var toCompressMs = new MemoryStream();
-        using var toCompressW = new GameBoxWriter(toCompressMs);
+        using var toCompressW = new GbxWriter(toCompressMs, writeSettings);
 
-        var fileName = WriteMapAndClip(toCompressW);
+        WriteMapAndClip(toCompressW, md);
 
-        var compressed = Lzo.Compress(toCompressMs.ToArray());
+        var compressed = lzo.Compress(toCompressMs.ToArray());
 
         w.Write((uint)toCompressMs.Length);
         w.Write((uint)compressed.Length);
         w.Write(compressed);
-
-        return fileName;
     }
 }
