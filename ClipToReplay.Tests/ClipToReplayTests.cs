@@ -1,6 +1,7 @@
 using GBX.NET;
 using GBX.NET.Engines.Game;
 using GBX.NET.LZO;
+using GBX.NET.Serialization;
 using GBX.NET.ZLib;
 
 namespace ClipToReplay.Tests;
@@ -81,22 +82,32 @@ public class ClipToReplayTests
     }
 
     [Theory]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, true)]
-    [InlineData(true, false, false)]
-    [InlineData(true, true, false)]
-    [InlineData(false, false, true)]
-    [InlineData(false, true, true)]
-    public void Produce_WritesSkinPackDescForTargetGame(bool isForever, bool uncompressed, bool optimizeMap)
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, false, false)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, true, true)]
+    public void Produce_WritesSkinPackDescAndReplayGhostsForTargetGame(bool isForever, bool uncompressed, bool optimizeMap, bool hasRecording)
     {
         var skin = new PackDesc(@"Skins\Vehicles\StadiumCar\Test.zip", null, "https://example.test/Test.zip");
         var ghost = new CGameCtnGhost { SkinPackDescs = [skin] };
         ghost.CreateChunk<CGameCtnGhost.Chunk03092017>();
 
+        if (hasRecording)
+        {
+            ghost.PlayerModel = new Ident("StadiumCar", "Vehicles", "Nadeo");
+            ghost.CompressedData = CreateStationaryGhostSample();
+            ghost.CreateChunk<CGameGhost.Chunk0303F005>();
+            ghost.CreateChunk<CGameCtnGhost.Chunk03092018>();
+        }
+
         var ghostBlock = new CGameCtnMediaBlockGhost { GhostModel = ghost };
         ghostBlock.CreateChunk<CGameCtnMediaBlockGhost.Chunk030E5001>();
 
-        var track = new CGameCtnMediaTrack { Name = "Ghost", Blocks = [ghostBlock] };
+        var track = new CGameCtnMediaTrack { Name = "Ghost", Blocks = [ghostBlock, ghostBlock] };
         track.CreateChunk<CGameCtnMediaTrack.Chunk03078001>();
 
         var clip = new CGameCtnMediaClip { Name = "Test", Tracks = [track] };
@@ -113,11 +124,54 @@ public class ClipToReplayTests
 
         Assert.Equal<byte?>(isForever ? (byte)2 : (byte)3, replay.PackDescVersion);
         Assert.NotNull(replay.Node.Clip);
-        var block = Assert.IsType<CGameCtnMediaBlockGhost>(Assert.Single(Assert.Single(replay.Node.Clip.Tracks).Blocks));
+        var blocks = Assert.Single(replay.Node.Clip.Tracks).Blocks;
+        var block = Assert.IsType<CGameCtnMediaBlockGhost>(blocks[0]);
+        Assert.Same(block, blocks[1]);
         Assert.NotNull(block.GhostModel);
         Assert.NotNull(block.GhostModel.SkinPackDescs);
         var savedSkin = Assert.Single(block.GhostModel.SkinPackDescs);
         Assert.Equal(skin.FilePath, savedSkin.FilePath);
         Assert.Equal(skin.LocatorUrl, savedSkin.LocatorUrl);
+
+        if (!isForever)
+        {
+            Assert.Empty(replay.Node.Ghosts ?? []);
+            return;
+        }
+
+        // The replay's own ghosts are placeholders, never the ghost from the clip.
+        Assert.NotNull(replay.Node.Ghosts);
+        Assert.Equal(2, replay.Node.Ghosts.Count);
+        Assert.All(replay.Node.Ghosts, placeholder =>
+        {
+            Assert.NotSame(block.GhostModel, placeholder);
+            Assert.Equal("StadiumCar", placeholder.PlayerModel?.Id);
+            Assert.Null(placeholder.CompressedData);
+        });
+
+        if (hasRecording)
+        {
+            Assert.NotNull(block.GhostModel.CompressedData);
+            Assert.Equal(ghost.CompressedData!.Data, block.GhostModel.CompressedData.Data);
+        }
+    }
+
+    private static ZlibData CreateStationaryGhostSample()
+    {
+        using var sampleData = new MemoryStream();
+        using var writer = new GbxWriter(sampleData);
+        writer.Write(0x0A02B000u); // CSceneVehicleCar
+        writer.Write(true); // fixed sample interval
+        writer.Write(0);
+        writer.Write(100); // sample interval in milliseconds
+        writer.Write(8); // Forever vehicle state format
+        writer.WriteData(new byte[60]);
+        writer.Write(1); // sample count
+        writer.Write(0); // first sample offset
+
+        sampleData.Position = 0;
+        using var compressed = new MemoryStream();
+        Gbx.ZLib.Compress(sampleData, compressed);
+        return new ZlibData((int)sampleData.Length, compressed.ToArray(), exception: null);
     }
 }

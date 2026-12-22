@@ -38,7 +38,7 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
 
     public BinFile Produce()
     {
-        var (md, fileName, packDescVersion) = PrepareMapData();
+        var (md, fileName, isTMUF) = PrepareMapData();
 
         using var ms = new MemoryStream();
         using var w = new GbxWriter(ms);
@@ -51,17 +51,17 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
 
         if (Config.Uncompressed)
         {
-            WriteMapAndClip(w, md, packDescVersion);
+            WriteMapAndClip(w, md, isTMUF);
         }
         else
         {
-            WriteCompressedMapAndClip(w, md, packDescVersion);
+            WriteCompressedMapAndClip(w, md, isTMUF);
         }
 
         return new BinFile(ms.ToArray(), fileName + ".Replay.Gbx");
     }
 
-    private (byte[] MapData, string FileName, byte PackDescVersion) PrepareMapData()
+    private (byte[] MapData, string FileName, bool IsTMUF) PrepareMapData()
     {
         var md = mapData;
         var m = map;
@@ -110,18 +110,18 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
             md = ms.ToArray();
         }
 
-        return (md!, fileName, isTMUF ? (byte)2 : (byte)3);
+        return (md!, fileName, isTMUF);
     }
 
-    private void WriteMapAndClip(GbxWriter w, byte[] md, byte packDescVersion)
+    private void WriteMapAndClip(GbxWriter w, byte[] md, bool isTMUF)
     {
         // GBX.NET 2.5.3 only applies PackDescVersion in Gbx.Save, which does not support replay records.
-        SetPackDescVersion(w, packDescVersion);
+        SetPackDescVersion(w, isTMUF ? (byte)2 : (byte)3);
 
         w.Write(0x03093002);
         w.WriteData(md);
 
-        if (Config.IsTMUF)
+        if (isTMUF)
         {
             w.Write(0x03093014);
             w.Write(9);
@@ -129,7 +129,7 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
 
             for (var i = 0; i < 2; i++)
             {
-                var ghost = new CGameCtnGhost { PlayerModel = new Ident("StadiumCar", "Vehicles", "") };
+                var ghost = new CGameCtnGhost { PlayerModel = new Ident("StadiumCar", "Vehicles", "Nadeo") };
                 ghost.CreateChunk<CGameCtnGhost.Chunk03092018>();
                 w.WriteNodeRef(ghost);
             }
@@ -142,14 +142,14 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
         w.Write(0xFACADE01);
     }
 
-    private void WriteCompressedMapAndClip(GbxWriter w, byte[] md, byte packDescVersion)
+    private void WriteCompressedMapAndClip(GbxWriter w, byte[] md, bool isTMUF)
     {
         var lzo = Gbx.LZO ?? throw new LzoNotDefinedException();
 
         using var toCompressMs = new MemoryStream();
         using var toCompressW = new GbxWriter(toCompressMs);
 
-        WriteMapAndClip(toCompressW, md, packDescVersion);
+        WriteMapAndClip(toCompressW, md, isTMUF);
 
         var compressed = lzo.Compress(toCompressMs.ToArray());
 
