@@ -3,6 +3,7 @@ using GBX.NET.Engines.Game;
 using GBX.NET.Exceptions;
 using GBX.NET.Serialization;
 using GbxToolAPI;
+using System.Runtime.CompilerServices;
 using TmEssentials;
 using GameVersion = GbxToolAPI.GameVersion;
 
@@ -37,10 +38,10 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
 
     public BinFile Produce()
     {
-        var (md, fileName, writeSettings) = PrepareMapData();
+        var (md, fileName, packDescVersion) = PrepareMapData();
 
         using var ms = new MemoryStream();
-        using var w = new GbxWriter(ms, writeSettings);
+        using var w = new GbxWriter(ms);
 
         w.Write(headerPart1);
         w.Write(Config.Uncompressed ? (byte)85 : (byte)67);
@@ -50,17 +51,17 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
 
         if (Config.Uncompressed)
         {
-            WriteMapAndClip(w, md);
+            WriteMapAndClip(w, md, packDescVersion);
         }
         else
         {
-            WriteCompressedMapAndClip(w, md, writeSettings);
+            WriteCompressedMapAndClip(w, md, packDescVersion);
         }
 
         return new BinFile(ms.ToArray(), fileName + ".Replay.Gbx");
     }
 
-    private (byte[] MapData, string FileName, GbxWriteSettings WriteSettings) PrepareMapData()
+    private (byte[] MapData, string FileName, byte PackDescVersion) PrepareMapData()
     {
         var md = mapData;
         var m = map;
@@ -109,16 +110,14 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
             md = ms.ToArray();
         }
 
-        var writeSettings = new GbxWriteSettings
-        {
-            PackDescVersion = isTMUF ? (byte)2 : (byte)3
-        };
-
-        return (md!, fileName, writeSettings);
+        return (md!, fileName, isTMUF ? (byte)2 : (byte)3);
     }
 
-    private void WriteMapAndClip(GbxWriter w, byte[] md)
+    private void WriteMapAndClip(GbxWriter w, byte[] md, byte packDescVersion)
     {
+        // GBX.NET 2.5.3 only applies PackDescVersion in Gbx.Save, which does not support replay records.
+        SetPackDescVersion(w, packDescVersion);
+
         w.Write(0x03093002);
         w.WriteData(md);
 
@@ -143,14 +142,14 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
         w.Write(0xFACADE01);
     }
 
-    private void WriteCompressedMapAndClip(GbxWriter w, byte[] md, GbxWriteSettings writeSettings)
+    private void WriteCompressedMapAndClip(GbxWriter w, byte[] md, byte packDescVersion)
     {
         var lzo = Gbx.LZO ?? throw new LzoNotDefinedException();
 
         using var toCompressMs = new MemoryStream();
-        using var toCompressW = new GbxWriter(toCompressMs, writeSettings);
+        using var toCompressW = new GbxWriter(toCompressMs);
 
-        WriteMapAndClip(toCompressW, md);
+        WriteMapAndClip(toCompressW, md, packDescVersion);
 
         var compressed = lzo.Compress(toCompressMs.ToArray());
 
@@ -158,4 +157,7 @@ public class ClipToReplayTool : ITool, IHasOutput<BinFile>, IConfigurable<ClipTo
         w.Write((uint)compressed.Length);
         w.Write(compressed);
     }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_PackDescVersion")]
+    private static extern void SetPackDescVersion(GbxWriter writer, byte version);
 }

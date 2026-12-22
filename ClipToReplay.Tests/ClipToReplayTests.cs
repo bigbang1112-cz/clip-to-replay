@@ -79,4 +79,45 @@ public class ClipToReplayTests
         Assert.NotNull(gbx.Node.Clip);
         Assert.Equal(clip.Tracks.Count, gbx.Node.Clip.Tracks.Count);
     }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    public void Produce_WritesSkinPackDescForTargetGame(bool isForever, bool uncompressed, bool optimizeMap)
+    {
+        var skin = new PackDesc(@"Skins\Vehicles\StadiumCar\Test.zip", null, "https://example.test/Test.zip");
+        var ghost = new CGameCtnGhost { SkinPackDescs = [skin] };
+        ghost.CreateChunk<CGameCtnGhost.Chunk03092017>();
+
+        var ghostBlock = new CGameCtnMediaBlockGhost { GhostModel = ghost };
+        ghostBlock.CreateChunk<CGameCtnMediaBlockGhost.Chunk030E5001>();
+
+        var track = new CGameCtnMediaTrack { Name = "Ghost", Blocks = [ghostBlock] };
+        track.CreateChunk<CGameCtnMediaTrack.Chunk03078001>();
+
+        var clip = new CGameCtnMediaClip { Name = "Test", Tracks = [track] };
+        clip.CreateChunk<CGameCtnMediaClip.Chunk03079005>();
+
+        var mapPath = isForever ? "ClipToReplayTestMap.Challenge.Gbx" : "ClipToReplayTestMapTM2.Map.Gbx";
+        var tool = new ClipToReplayTool(File.ReadAllBytes(mapPath), clip)
+        {
+            Config = new() { IsTMUF = isForever && !optimizeMap, OptimizeMap = optimizeMap, Uncompressed = uncompressed }
+        };
+
+        using var output = new MemoryStream((byte[])tool.Produce());
+        var replay = Gbx.Parse<CGameCtnReplayRecord>(output);
+
+        Assert.Equal<byte?>(isForever ? (byte)2 : (byte)3, replay.PackDescVersion);
+        Assert.NotNull(replay.Node.Clip);
+        var block = Assert.IsType<CGameCtnMediaBlockGhost>(Assert.Single(Assert.Single(replay.Node.Clip.Tracks).Blocks));
+        Assert.NotNull(block.GhostModel);
+        Assert.NotNull(block.GhostModel.SkinPackDescs);
+        var savedSkin = Assert.Single(block.GhostModel.SkinPackDescs);
+        Assert.Equal(skin.FilePath, savedSkin.FilePath);
+        Assert.Equal(skin.LocatorUrl, savedSkin.LocatorUrl);
+    }
 }
