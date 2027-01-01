@@ -4,12 +4,12 @@
 		<TargetFramework>net11.0</TargetFramework>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-		<Version>1.0.5</Version>
+		<Version>1.0.6</Version>
 		<IsTrimmable>true</IsTrimmable>
 	</PropertyGroup>
 
 	<ItemGroup>
-	  <PackageReference Include="GBX.NET" Version="2.5.3" />
+	  <PackageReference Include="GBX.NET" Version="2.5.4" />
 	  <PackageReference Include="GbxToolAPI" Version="2.0.1" />
 	</ItemGroup>
 
